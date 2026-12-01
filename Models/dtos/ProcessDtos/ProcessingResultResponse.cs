@@ -13,7 +13,8 @@ public sealed record ProcessingResultResponse(
     bool ResultsAvailable,
     string? AvailabilityMessage,
     ProcessingErrorResponse? Error,
-    ProcessingArtifactsResponse? Results);
+    ProcessingArtifactsResponse? Results,
+    ProcessingDetailsDto Details);
 
 public sealed record ProcessingErrorResponse(string Type, string Message);
 

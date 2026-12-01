@@ -31,6 +31,10 @@ public class ProcessingRepository : IProcessingRepository
         _dbContext.Processings
             .AsNoTracking()
             .AsSplitQuery()
+            .Include(processing => processing.InputMessage)
+            .Include(processing => processing.Conversation)
+            .Include(processing => processing.Configuration)
+            .Include(processing => processing.Messages)
             .Include(processing => processing.PreProcessing)
             .Include(processing => processing.Rules)
             .Include(processing => processing.ResponsePlan)

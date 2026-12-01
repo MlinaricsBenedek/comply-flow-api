@@ -5,6 +5,12 @@ Accept: application/json
 
 ###
 
+### Get processing result and stored details
+GET {{comply_flow_api_HostAddress}}/api/processings/1
+Accept: application/json
+
+###
+
 ### Get conversation messages as request/response exchanges
 GET {{comply_flow_api_HostAddress}}/api/conversations/1003/messages
 Accept: application/json

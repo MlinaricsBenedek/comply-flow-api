@@ -342,6 +342,14 @@ Az alábbi két GET útvonal ugyanazt az eredményt adja:
 
 Az eredmény egyes részei még nem állnak rendelkezésre, ezért `null` értékűek lehetnek. Ha egyetlen eredményrész sem érhető el, a `results` értéke `null`, a `resultsAvailable` pedig `false`. A `ruleDecision.reason` az alkalmazott szabály azonosítóját, a teljesült feltételeket és a prioritás szerinti kiválasztás okát írja le; a `ruleDecision.evaluationTrace` minden vizsgált szabályhoz visszaadja a találati/kiválasztási állapotot és a feltételek külön eredményét. A nyomvonal nem tartalmaz tényleges ügyadat-értékeket. A `Rules` rekordban tárolt indoklás a választerv `reason` mezőjében is megjelenik. Ha nincs egyezés, az indoklás ezt és a vizsgált szabályok számát jelzi.
 
+Mindkét útvonal válasza tartalmaz egy `details` objektumot is, amely a feldolgozáshoz kapcsolódó adatbázisrekordok összes tárolt mezőjét adja vissza:
+
+- `processing` és `message`: a feldolgozás és a bemeneti üzenet, mindig jelen vannak.
+- `conversation`, `configuration`, `preProcessing`, `rules`, `responsePlan`, `response`: a kapcsolódó rekordok, hiányukban `null`.
+- `evaluationResults`, `messages`: az összes kapcsolódó értékelési eredmény, illetve a feldolgozáshoz rendelt üzenetek; ha nincs ilyen rekord, `null`.
+
+A JSON-ként tárolt mezők (például `inputContextJson`, `modelParametersJson`, `evaluationTraceJson` és `ragSourcesJson`) változatlanul, szövegként szerepelnek. A részletek folyamatban lévő vagy sikertelen feldolgozás esetén is a már tárolt adatokat tartalmazzák; egyes pipeline-ok eleve nem készítenek minden rekordtípust.
+
 RAG esetén a `ruleDecision` és `responsePlan` `null`, a `response.sources` pedig a visszakeresett dokumentumrészleteket tartalmazza: `sourceId`, `documentName`, `chunkIndex`, `text`, `startChar`, `endChar` és `similarity`. A források az adatbázisban is megmaradnak.
 
 Feldolgozási hiba esetén az `error` alakja:

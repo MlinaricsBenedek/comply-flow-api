@@ -547,8 +547,59 @@ public class ProcessingService : IProcessingService
             resultsAvailable,
             availabilityMessage,
             error,
-            results);
+            results,
+            MapDetails(processing));
     }
+
+    private static ProcessingDetailsDto MapDetails(Processing processing)
+    {
+        var conversation = processing.Conversation;
+        var configuration = processing.Configuration;
+        var preProcessing = processing.PreProcessing;
+        var rules = processing.Rules;
+        var responsePlan = processing.ResponsePlan;
+        var response = processing.Response;
+
+        return new ProcessingDetailsDto(
+            new ProcessingRecordDto(
+                processing.Id, processing.ConversationId, processing.InputMessageId, processing.ConfigurationId,
+                processing.Status.ToString(), processing.ErrorType, processing.ErrorMessage,
+                ToUtcDateTimeOffset(processing.CreatedAt),
+                processing.StartedAt is { } startedAt ? ToUtcDateTimeOffset(startedAt) : null,
+                processing.FinishedAt is { } finishedAt ? ToUtcDateTimeOffset(finishedAt) : null),
+            MapMessage(processing.InputMessage),
+            conversation is null ? null : new ConversationRecordDto(
+                conversation.Id, conversation.Title, conversation.Status, ToUtcDateTimeOffset(conversation.CreatedAt)),
+            configuration is null ? null : new ConfigurationRecordDto(
+                configuration.Id, configuration.Name, configuration.Bank, configuration.GenerationMode,
+                configuration.TemplateVersion, configuration.PromptVersion, configuration.ModelName,
+                configuration.ModelParametersJson, configuration.RetrievalTopK, configuration.RetrievalMinSimilarity,
+                ToUtcDateTimeOffset(configuration.CreatedAt)),
+            preProcessing is null ? null : new PreProcessingRecordDto(
+                preProcessing.Id, preProcessing.ProcessingId, preProcessing.CleanedText,
+                preProcessing.CaseType, preProcessing.StructuredCaseStateJson),
+            rules is null ? null : new RulesRecordDto(
+                rules.Id, rules.ProcessingId, rules.Decision, rules.Reason, rules.Bank, rules.EvaluationTraceJson),
+            responsePlan is null ? null : new ResponsePlanRecordDto(
+                responsePlan.Id, responsePlan.ProcessingId, responsePlan.Decision, responsePlan.Reason,
+                responsePlan.RequiredElementsJson, responsePlan.ResponseStructureJson, responsePlan.SourcesJson),
+            response is null ? null : new ResponseRecordDto(
+                response.Id, response.ProcessingId, response.GenerationMode, response.ResponseText,
+                response.TemplateVersion, response.PromptVersion, response.ModelName, response.ModelParametersJson,
+                response.InputContextJson, response.RagSourcesJson, response.ProcessingTimeMs),
+            processing.EvaluationResults.Count == 0 ? null : processing.EvaluationResults
+                .Select(result => new EvaluationResultRecordDto(
+                    result.Id, result.ProcessingId, result.Metric, result.Score, result.Unit, result.Comment))
+                .ToList(),
+            processing.Messages.Count == 0 ? null : processing.Messages.Select(MapMessage).ToList());
+    }
+
+    private static MessageRecordDto MapMessage(Message message) =>
+        new(message.Id, message.ConversationId, message.Role, message.Content,
+            ToUtcDateTimeOffset(message.CreatedAt), message.ProcessingId);
+
+    private static DateTimeOffset ToUtcDateTimeOffset(DateTime value) =>
+        new(DateTime.SpecifyKind(value, DateTimeKind.Utc));
 
     private static string? GetAvailabilityMessage(ProcessingStatus status, bool resultsAvailable) =>
         status switch

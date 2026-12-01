@@ -25,7 +25,9 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Python 422 validation error", ValidationError),
     ("RAG pipeline and retrieved sources", RagPipeline),
     ("RAG errors are persisted", RagFailure),
-    ("Invalid RAG sources fail", RagInvalidSources)
+    ("Invalid RAG sources fail", RagInvalidSources),
+    ("Processing details include stored records", ProcessingDetails),
+    ("Processing details allow absent records", ProcessingDetailsAbsent)
 };
 var failures = 0;
 foreach (var (name, run) in tests)
@@ -286,6 +288,72 @@ static async Task RagPipeline()
     var result = await fixture.GetResult();
     Check(result!.Results!.Response!.Sources!.Single().DocumentName == "Hirdetmény", "stored sources");
     Check(result.Results.EvaluationResults.Single().Score == 0.8m, "similarity metric");
+    Check(result.Details.Rules is null && result.Details.ResponsePlan is null, "RAG optional records");
+    Check(result.Details.Message.Content == "Tesztüzenet", "RAG input message");
+    Check(result.Details.Response!.RagSourcesJson == processing.Response.RagSourcesJson, "raw RAG sources");
+}
+
+static async Task ProcessingDetails()
+{
+    using var fixture = new Fixture("unused", "unused");
+    var processing = new Processing
+    {
+        Id = 7, ConversationId = 8, InputMessageId = 9, ConfigurationId = 10,
+        InputMessage = new Message { Id = 9, ConversationId = 8, Role = "user", Content = "input" },
+        Conversation = new Conversation { Id = 8, Title = "case", Status = "open" },
+        Configuration = new comply_flow_api.Models.Configuration
+        {
+            Id = 10, Name = "config", Bank = "otp", GenerationMode = "Llm",
+            ModelParametersJson = "{\"temperature\":0.5}", RetrievalTopK = 3, RetrievalMinSimilarity = 0.4
+        },
+        PreProcessing = new PreProcessing { Id = 11, ProcessingId = 7, StructuredCaseStateJson = "{\"a\":1}" },
+        Rules = new Rules { Id = 12, ProcessingId = 7, EvaluationTraceJson = "[]" },
+        ResponsePlan = new ResponsePlan { Id = 13, ProcessingId = 7, SourcesJson = "[1]" },
+        Response = new Response
+        {
+            Id = 14, ProcessingId = 7, ModelParametersJson = "{\"p\":1}",
+            InputContextJson = "{\"context\":1}", RagSourcesJson = "[]"
+        },
+        EvaluationResults = [new EvaluationResult { Id = 15, ProcessingId = 7, Metric = "score", Score = 0.8m }],
+        Messages = [new Message { Id = 16, ConversationId = 8, ProcessingId = 7, Role = "assistant", Content = "output" }]
+    };
+    await fixture.Repository.AddAsync(processing, CancellationToken.None);
+
+    var result = await fixture.GetResult();
+    var details = result!.Details;
+    Check(details.Processing.Id == 7 && details.Processing.InputMessageId == 9, "processing fields");
+    Check(details.Message.Id == 9 && details.Message.Content == "input", "input message fields");
+    Check(details.Conversation!.Title == "case", "conversation fields");
+    Check(details.Configuration!.ModelParametersJson == "{\"temperature\":0.5}" &&
+        details.Configuration.RetrievalMinSimilarity == 0.4, "configuration fields");
+    Check(details.PreProcessing!.Id == 11 && details.PreProcessing.StructuredCaseStateJson == "{\"a\":1}", "preprocessing fields");
+    Check(details.Rules!.Id == 12 && details.Rules.EvaluationTraceJson == "[]", "rules fields");
+    Check(details.ResponsePlan!.Id == 13 && details.ResponsePlan.SourcesJson == "[1]", "response plan fields");
+    Check(details.Response!.Id == 14 && details.Response.InputContextJson == "{\"context\":1}" &&
+        details.Response.ModelParametersJson == "{\"p\":1}", "response fields");
+    var evaluation = details.EvaluationResults!.Single();
+    var message = details.Messages!.Single();
+    Check(evaluation.Id == 15 && evaluation.Score == 0.8m, "evaluation fields");
+    Check(message.Id == 16 && message.Content == "output", "related messages");
+}
+
+static async Task ProcessingDetailsAbsent()
+{
+    using var fixture = new Fixture("unused", "unused");
+    Check(await fixture.GetResult() is null, "missing processing");
+    await fixture.Repository.AddAsync(new Processing
+    {
+        InputMessage = new Message { Id = 9, Content = "input" }
+    }, CancellationToken.None);
+    var result = await fixture.GetResult();
+    using var json = JsonDocument.Parse(JsonSerializer.Serialize(result, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+    var details = json.RootElement.GetProperty("details");
+    Check(details.GetProperty("processing").ValueKind == JsonValueKind.Object, "processing");
+    Check(details.GetProperty("message").GetProperty("content").GetString() == "input", "input message");
+    foreach (var name in new[] { "conversation", "configuration", "preProcessing", "rules", "responsePlan", "response", "evaluationResults", "messages" })
+    {
+        Check(details.GetProperty(name).ValueKind == JsonValueKind.Null, $"{name} should be null");
+    }
 }
 
 static async Task RagFailure()
