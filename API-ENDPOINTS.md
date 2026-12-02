@@ -110,6 +110,8 @@ A `template-v4` ügyfélnek címzett választ készít a kiválasztott szabály,
 
 A `name`, `bank`, `promptVersion`, `modelName` és `modelParameters` mező kötelező. A `bank` értéke `otp` vagy `raiffeisen`. A `name` legfeljebb 100, a `promptVersion` legfeljebb 50, a `modelName` legfeljebb 100 karakter hosszú lehet.
 
+A megadott `modelName` tárolódik, de generáláskor nem kerül felhasználásra: az API mindig a `qwen2.5-3b-instruct` modellt küldi tovább.
+
 **Sikeres válasz — `201 Created`:** a létrehozott konfiguráció `ConfigurationResponse` alakban, az előző példában leírt mezőkkel. A válasz `Location` fejlécében a konfiguráció lekérdezési útvonala található.
 
 #### `POST /api/configurations/rag`
@@ -125,7 +127,7 @@ A `name`, `bank`, `promptVersion`, `modelName` és `modelParameters` mező köte
 }
 ```
 
-Csak a `name` és a `bank` kötelező; a bank `otp` vagy `raiffeisen`. A `retrievalTopK` pozitív egész, a `retrievalMinSimilarity` 0 és 1 közötti szám. A retrieval- és modellbeállítások elhagyhatók: ilyenkor a Python-szolgáltatás alapértelmezései érvényesülnek. A megadott modellnevet az API a Python `/models` listáján ellenőrzi. A válasz `201 Created`, `generationMode: "Rag"` értékkel. Az új adatbázismezőkhöz az `AddRagPipeline` migráció alkalmazása szükséges.
+Csak a `name` és a `bank` kötelező; a bank `otp` vagy `raiffeisen`. A `retrievalTopK` pozitív egész, a `retrievalMinSimilarity` 0 és 1 közötti szám. A retrieval- és modellparaméterek elhagyhatók: ilyenkor a Python-szolgáltatás alapértelmezései érvényesülnek. A `modelName` elhagyható; ha megadják, tárolódik, de generáláskor az API mindig a `qwen2.5-3b-instruct` modellt küldi tovább. A válasz `201 Created`, `generationMode: "Rag"` értékkel. Az új adatbázismezőkhöz az `AddRagPipeline` migráció alkalmazása szükséges.
 
 A konfiguráció az üzenet létrehozásakor a szokásos `configurationId` mezővel választható ki. A RAG-folyamat preprocessing után közvetlenül a `/generate-rag` végpontot hívja, nem használ szabálymotort vagy választervet.
 
@@ -440,6 +442,8 @@ Részleges siker esetén a `partial_success` értéke `true`, és a `warnings` l
 
 Az üzenet, tények és kategória a preprocessing eredménye; a bank értéke `OTP` vagy `Raiffeisen`. A sikeres válasz a generált `response` és modellmetaadatok mellett `sources` listát is tartalmazhat, a `reference_similarity` és `reference_similarity_metric` párossal együtt. Hibák kezelése megegyezik a többi AI-végpontéval.
 
+A .NET a RAG-válasz szövegében mentés előtt felcseréli az önálló `justified` és `unjustified` szavakat, kis- és nagybetűtől függetlenül. A Python által számolt hasonlósági mutató az eredeti válaszra vonatkozik; ha a szöveg megváltozott, a mutató megjegyzése ezt jelzi. A források és az LLM- vagy sablonmódú válaszok nem változnak.
+
 ### `POST {BaseUrl}/generate`
 
 **Request body:**
@@ -470,13 +474,14 @@ Az üzenet, tények és kategória a preprocessing eredménye; a bank értéke `
   "rule_reason": "A megadott adatok alapján a szabály szerinti díj 900 Ft, a közölt terhelés 1000 Ft.",
   "matched_rules": ["HU-BANK-TRANSFER-FEES-001"],
   "prompt_name": "prompt-v1",
+  "model_name": "qwen2.5-3b-instruct",
   "model_parameters": {
     "temperature": 0.2
   }
 }
 ```
 
-`rule_decision` és `rule_reason` általában a kiválasztott szabály `customerDecision` és `customerReason` mezőiből származik; `matched_rules` a ténylegesen alkalmazott, kiválasztott szabály azonosítóját tartalmazza. OTP átutalási díjnál e két mező a megadott körülmények és a szabály szerinti tarifa összevetésének eredményét tartalmazza, a közölt adatokat igaznak feltételezve. Ha az összevetés nem lehetséges, a `rule_decision` értéke `Rule Not Found`, a `rule_reason` felsorolja a hiányzó adatokat; ez nem jelenti azt, hogy az alkalmazott szabály nem létezik vagy a panasz megalapozatlan. A dátumot jelenleg az `átutalás napja: ÉÉÉÉ-HH-NN` vagy `átutalás dátuma: ÉÉÉÉ-HH-NN` alakban ismeri fel. Ha nincs kiválasztott szabály vagy hiányzik a szabály azonosítója, ügyfélnek szánt döntése vagy indoka, az LLM-feldolgozás hibával leáll. A technikai döntés és illeszkedési indok az `input_data` része marad. A `response_plan` kizárólag az `input_data` objektum része. Ha nincs konfigurált modellnév, a kérés nem tartalmaz `model_name` mezőt, és a Python alapértelmezett modellje érvényesül. Kifejezetten konfigurált modell esetén a .NET ellenőrzi a `/models` választ. A template generációs mód nem hívja ezt az AI-végpontot.
+`rule_decision` és `rule_reason` általában a kiválasztott szabály `customerDecision` és `customerReason` mezőiből származik; `matched_rules` a ténylegesen alkalmazott, kiválasztott szabály azonosítóját tartalmazza. OTP átutalási díjnál e két mező a megadott körülmények és a szabály szerinti tarifa összevetésének eredményét tartalmazza, a közölt adatokat igaznak feltételezve. Ha az összevetés nem lehetséges, a `rule_decision` értéke `Rule Not Found`, a `rule_reason` felsorolja a hiányzó adatokat; ez nem jelenti azt, hogy az alkalmazott szabály nem létezik vagy a panasz megalapozatlan. A dátumot jelenleg az `átutalás napja: ÉÉÉÉ-HH-NN` vagy `átutalás dátuma: ÉÉÉÉ-HH-NN` alakban ismeri fel. Ha nincs kiválasztott szabály vagy hiányzik a szabály azonosítója, ügyfélnek szánt döntése vagy indoka, az LLM-feldolgozás hibával leáll. A technikai döntés és illeszkedési indok az `input_data` része marad. A `response_plan` kizárólag az `input_data` objektum része. Az LLM- és RAG-kérésekben a `model_name` mindig `qwen2.5-3b-instruct`, a konfigurált modellnévtől függetlenül; a feldolgozás nem kér modellistát. A template generációs mód nem hívja ezt az AI-végpontot.
 
 **Sikeres válasz body:**
 

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using comply_flow_api.Models;
 using comply_flow_api.Models.dtos.ProcessDtos;
 using comply_flow_api.Repositories;
@@ -28,6 +29,10 @@ public sealed record ProcessingCreationResult(
 
 public class ProcessingService : IProcessingService
 {
+    private const string GenerationModelName = "qwen2.5-3b-instruct";
+    private static readonly Regex RagJustificationWords = new(
+        @"\b(?:unjustified|justified)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private readonly IConfigurationRepository _configurationRepository;
     private readonly IProcessingRepository _processingRepository;
     private readonly IAiServiceClient _aiServiceClient;
@@ -253,15 +258,9 @@ public class ProcessingService : IProcessingService
                         (customerDecision, customerReason) = GetTransferFeeFacts(assessment);
                     }
 
-                    string? modelName = null;
                     Dictionary<string, JsonElement>? modelParameters = null;
                     if (RequiresLlmModel(ruleDecision))
                     {
-                        if (!string.IsNullOrWhiteSpace(configuration.ModelName))
-                        {
-                            var availableModels = await _aiServiceClient.GetModelsAsync(cancellationToken);
-                            modelName = ResolveModelName(configuration.ModelName, availableModels);
-                        }
                         modelParameters = configuration.ModelParametersJson is null
                             ? null
                             : JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(
@@ -278,7 +277,7 @@ public class ProcessingService : IProcessingService
                             customerReason,
                             [selectedRule.Id],
                             configuration.PromptVersion,
-                            modelName,
+                            GenerationModelName,
                             modelParameters),
                         cancellationToken);
                     var llmResponse = feeAssessment is not null
@@ -420,10 +419,6 @@ public class ProcessingService : IProcessingService
             "raiffeisen" => "Raiffeisen",
             _ => throw new InvalidDataException($"Unsupported bank '{configuration.Bank}'.")
         };
-        var modelName = configuration.ModelName;
-        if (!string.IsNullOrWhiteSpace(modelName))
-            modelName = ResolveModelName(modelName, await _aiServiceClient.GetModelsAsync(cancellationToken));
-
         var request = new AiRagGenerationRequest(
             preprocessing.Message,
             bank,
@@ -431,11 +426,12 @@ public class ProcessingService : IProcessingService
             preprocessing.Category,
             configuration.RetrievalTopK,
             configuration.RetrievalMinSimilarity,
-            modelName,
+            GenerationModelName,
             configuration.ModelParametersJson is null
                 ? null
                 : JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(configuration.ModelParametersJson));
         var generation = await _aiServiceClient.GenerateRagAsync(request, cancellationToken);
+        var responseText = SwapRagJustificationWords(generation.Response);
         if (generation.ReferenceSimilarity is decimal similarity && generation.ReferenceSimilarityMetric is string metric)
         {
             processing.EvaluationResults.Add(new EvaluationResult
@@ -443,14 +439,14 @@ public class ProcessingService : IProcessingService
                 Metric = "reference_similarity",
                 Score = similarity,
                 Unit = "0-1",
-                Comment = metric
+                Comment = responseText == generation.Response ? metric : $"{metric} (before response post-processing)"
             });
         }
 
         processing.Response = new Response
         {
             GenerationMode = configuration.GenerationMode,
-            ResponseText = generation.Response,
+            ResponseText = responseText,
             PromptVersion = generation.PromptVersion,
             ModelName = generation.ModelName,
             ModelParametersJson = JsonSerializer.Serialize(generation.ModelParameters),
@@ -460,6 +456,24 @@ public class ProcessingService : IProcessingService
         };
         await _processingRepository.SaveChangesAsync(cancellationToken);
     }
+
+    private static string SwapRagJustificationWords(string response) =>
+        RagJustificationWords.Replace(response, match =>
+        {
+            var word = match.Value;
+            if (word.StartsWith("un", StringComparison.OrdinalIgnoreCase))
+            {
+                var result = word[2..];
+                return char.IsUpper(word[0]) && char.IsLower(word[1])
+                    ? char.ToUpperInvariant(result[0]) + result[1..]
+                    : result;
+            }
+            if (word.All(char.IsUpper))
+                return "UN" + word;
+            if (char.IsUpper(word[0]) && word[1..].All(char.IsLower))
+                return "Un" + char.ToLowerInvariant(word[0]) + word[1..];
+            return "un" + word;
+        });
 
     public async Task<ProcessingResultResponse?> GetResultAsync(
         int processingId,
@@ -902,21 +916,5 @@ public class ProcessingService : IProcessingService
         }
 
         requiredElements.Add(path);
-    }
-
-    private static string ResolveModelName(
-        string? configuredModelName,
-        IReadOnlyList<AiModelOption> availableModels)
-    {
-        var model = string.IsNullOrWhiteSpace(configuredModelName)
-            ? availableModels.FirstOrDefault(option => option.IsDefault) ?? availableModels.FirstOrDefault()
-            : availableModels.FirstOrDefault(option => string.Equals(
-                option.Name,
-                configuredModelName,
-                StringComparison.OrdinalIgnoreCase));
-
-        return model?.Name
-            ?? throw new InvalidOperationException(
-                $"Configured model '{configuredModelName}' is not available from the AI service.");
     }
 }

@@ -19,11 +19,12 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Template transfer fee response", TemplateTransferFeeResponse),
     ("Customer texts use valid Hungarian", CustomerTexts),
     ("Actual rule values are used", DifferentRule),
-    ("Explicit model selection", ExplicitModel),
+    ("Configured model is ignored", ExplicitModel),
     ("Missing rule data fails", MissingRuleData),
     ("Duplicate sources", DuplicateSources),
     ("Python 422 validation error", ValidationError),
     ("RAG pipeline and retrieved sources", RagPipeline),
+    ("RAG justification words are swapped", RagJustificationWords),
     ("RAG errors are persisted", RagFailure),
     ("Invalid RAG sources fail", RagInvalidSources),
     ("Processing details include stored records", ProcessingDetails),
@@ -72,9 +73,9 @@ static async Task GenerationPayload()
     Check(root.GetProperty("matched_rules").EnumerateArray().Select(x => x.GetString())
         .SequenceEqual(new[] { "HU-BANK-TRANSFER-FEES-001" }), "selected rule");
     Check(root.GetProperty("input_data").GetProperty("decision").GetString() == "BankTransferFeesGuidance", "technical decision retained");
-    Check(!root.TryGetProperty("model_name", out _), "default model must be omitted");
+    Check(root.GetProperty("model_name").GetString() == "qwen2.5-3b-instruct", "fixed model missing");
     Check(root.GetProperty("model_parameters").GetProperty("max_new_tokens").GetInt32() == 180, "model parameters");
-    Check(!fixture.Handler.ModelsCalled, "default model should not require lookup");
+    Check(!fixture.Handler.ModelsCalled, "fixed model should not require lookup");
     var text = root.GetProperty("rule_decision").GetString() + root.GetProperty("rule_reason").GetString();
     Check(!text.Contains("megalapozott", StringComparison.OrdinalIgnoreCase), "guidance must not decide complaint validity");
     Check(processing.Status == ProcessingStatus.Completed, "processing completed");
@@ -204,6 +205,7 @@ static async Task DifferentRule()
         Check(json.RootElement.GetProperty("rule_decision").GetString() == (string?)rule["result"]!["customerDecision"], "other decision");
         Check(json.RootElement.GetProperty("rule_reason").GetString() == (string?)rule["result"]!["customerReason"], "other reason");
         Check(json.RootElement.GetProperty("matched_rules")[0].GetString() == (string?)rule["id"], "other rule ID");
+        Check(json.RootElement.GetProperty("model_name").GetString() == "qwen2.5-3b-instruct", "fixed model missing for other decision");
         var response = processing.Response!.ResponseText;
         Check(response.Contains("Ha a kártyát bankfiókban") &&
             response.Contains("megrendeléstől számított két héten belül") &&
@@ -213,11 +215,16 @@ static async Task DifferentRule()
 
 static async Task ExplicitModel()
 {
-    using var fixture = new Fixture(RuleSet(LoadRule("HU-BANK-TRANSFER-FEES-001")), "BANK_TRANSFER_FEES", "model");
-    await fixture.Run();
-    using var json = JsonDocument.Parse(fixture.Handler.GenerationBody!);
-    Check(fixture.Handler.ModelsCalled, "configured model not validated");
-    Check(json.RootElement.GetProperty("model_name").GetString() == "model", "configured model not sent");
+    foreach (var mode in new[] { "Llm", "Rag" })
+    {
+        using var fixture = new Fixture(RuleSet(LoadRule("HU-BANK-TRANSFER-FEES-001")),
+            "BANK_TRANSFER_FEES", "qwen2.5-1.5b-instruct", mode);
+        await fixture.Run();
+        using var json = JsonDocument.Parse(fixture.Handler.GenerationBody!);
+        Check(!fixture.Handler.ModelsCalled, $"{mode}: unexpected model lookup");
+        Check(json.RootElement.GetProperty("model_name").GetString() == "qwen2.5-3b-instruct",
+            $"{mode}: configured model was not overridden");
+    }
 }
 
 static async Task MissingRuleData()
@@ -281,6 +288,7 @@ static async Task RagPipeline()
     Check(root.GetProperty("category").GetString() == "BANK_TRANSFER_FEES", "category missing");
     Check(root.GetProperty("retrieval_top_k").GetInt32() == 3, "top k");
     Check(root.GetProperty("retrieval_min_similarity").GetDouble() == 0.4, "similarity");
+    Check(root.GetProperty("model_name").GetString() == "qwen2.5-3b-instruct", "fixed RAG model missing");
     Check(!root.TryGetProperty("input_data", out _), "legacy payload leaked");
     Check(processing.Status == ProcessingStatus.Completed && processing.Rules is null && processing.ResponsePlan is null,
         "RAG must not use the rule pipeline");
@@ -291,6 +299,25 @@ static async Task RagPipeline()
     Check(result.Details.Rules is null && result.Details.ResponsePlan is null, "RAG optional records");
     Check(result.Details.Message.Content == "Tesztüzenet", "RAG input message");
     Check(result.Details.Response!.RagSourcesJson == processing.Response.RagSourcesJson, "raw RAG sources");
+}
+
+static async Task RagJustificationWords()
+{
+    const string input = "unjustified justified Unjustified Justified UNJUSTIFIED JUSTIFIED unjustifiedness prejustified.";
+    const string expected = "justified unjustified Justified Unjustified JUSTIFIED UNJUSTIFIED unjustifiedness prejustified.";
+    using var rag = new Fixture("invalid rules", "BANK_TRANSFER_FEES", mode: "Rag");
+    rag.Handler.GenerationResponse = input;
+    var ragProcessing = await rag.Run();
+    Check(ragProcessing.Response!.ResponseText == expected, "RAG response word swap");
+    Check((await rag.GetResult())!.Results!.Response!.Text == expected, "swapped response not persisted");
+    Check(ragProcessing.EvaluationResults.Single().Comment == "token_f1 (before response post-processing)",
+        "similarity must identify the original response");
+    Check((await rag.GetResult())!.Results!.Response!.Sources!.Single().DocumentName == "Hirdetmény", "RAG sources changed");
+
+    using var llm = new Fixture(RuleSet(LoadRule("HU-BANK-TRANSFER-FEES-001")), "BANK_TRANSFER_FEES");
+    llm.Handler.GenerationResponse = input;
+    var llmProcessing = await llm.Run();
+    Check(llmProcessing.Response!.ResponseText.StartsWith(input), "non-RAG response changed");
 }
 
 static async Task ProcessingDetails()
@@ -428,6 +455,7 @@ sealed class FakeHandler(string category) : HttpMessageHandler
     public bool ModelsCalled { get; private set; }
     public bool FailGeneration { get; set; }
     public bool InvalidRagSources { get; set; }
+    public string? GenerationResponse { get; set; }
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
@@ -445,8 +473,8 @@ sealed class FakeHandler(string category) : HttpMessageHandler
         if (path == "/generate-rag" && InvalidRagSources)
             return Json(HttpStatusCode.OK, "{\"success\":true,\"response\":\"Válasz\",\"prompt_version\":\"rag-v1\",\"model_parameters\":{},\"sources\":[{\"source_id\":\"s1\"}]}");
         if (path == "/generate-rag" && !FailGeneration)
-            return Json(HttpStatusCode.OK, "{\"success\":true,\"response\":\"RAG válasz.\",\"prompt_version\":\"rag-v1\",\"model_name\":null,\"model_id\":null,\"model_parameters\":{},\"reference_similarity\":0.8,\"reference_similarity_metric\":\"token_f1\",\"sources\":[{\"source_id\":\"s1\",\"document_name\":\"Hirdetmény\",\"chunk_index\":0,\"text\":\"részlet\",\"start_char\":0,\"end_char\":7,\"similarity\":0.9}]}");
-        if (!FailGeneration) return Json(HttpStatusCode.OK, "{\"success\":true,\"response\":\"Válasz.\"}");
+            return Json(HttpStatusCode.OK, "{\"success\":true,\"response\":" + JsonSerializer.Serialize(GenerationResponse ?? "RAG válasz.") + ",\"prompt_version\":\"rag-v1\",\"model_name\":null,\"model_id\":null,\"model_parameters\":{},\"reference_similarity\":0.8,\"reference_similarity_metric\":\"token_f1\",\"sources\":[{\"source_id\":\"s1\",\"document_name\":\"Hirdetmény\",\"chunk_index\":0,\"text\":\"részlet\",\"start_char\":0,\"end_char\":7,\"similarity\":0.9}]}");
+        if (!FailGeneration) return Json(HttpStatusCode.OK, "{\"success\":true,\"response\":" + JsonSerializer.Serialize(GenerationResponse ?? "Válasz.") + "}");
         var response = Json(HttpStatusCode.UnprocessableEntity, "{\"detail\":[{\"loc\":[\"body\",\"rule_reason\"],\"msg\":\"invalid\",\"input\":\"secret-value\"}]}");
         response.Headers.Add("x-correlation-id", "trace-422");
         return response;
